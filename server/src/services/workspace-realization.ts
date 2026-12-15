@@ -178,6 +178,7 @@ export function buildWorkspaceRealizationRecord(input: {
   const traits = getEnvironmentDriverTraits(input.environment.driver) ?? ENVIRONMENT_DRIVER_TRAITS.local;
   const transport = traits.driver;
   const remotePath =
+    (transport !== "local" ? readString(input.realizedCwd) : null) ??
     readString(providerMetadata.remoteCwd) ??
     readString(leaseMetadata.remoteCwd) ??
     readString(providerMetadata.remotePath) ??
@@ -195,6 +196,9 @@ export function buildWorkspaceRealizationRecord(input: {
     ? "in_place" as const
     : "copy" as const;
   const authoritativeRoot =
+    readString(providerMetadata.authoritativeRoot) ??
+    readString(parseObject(providerMetadata.workspaceRealization).authoritativeRoot) ??
+    (mode === "in_place" && transport !== "local" ? readString(input.realizedCwd) : null) ??
     readString(realizationMetadata.authoritativeRoot) ??
     (mode === "in_place" ? remotePath : null) ??
     input.request.source.localPath;

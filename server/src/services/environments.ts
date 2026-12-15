@@ -1770,6 +1770,19 @@ export function environmentService(db: Db) {
       return toEnvironmentLease(row);
     },
 
+    mergeActiveLeaseMetadata: async (
+      id: string,
+      metadata: Record<string, unknown>,
+    ): Promise<EnvironmentLease | null> => {
+      const row = await db.update(environmentLeases).set({
+        metadata: sql`coalesce(${environmentLeases.metadata}, '{}'::jsonb) || ${JSON.stringify(metadata)}::jsonb`,
+        lastUsedAt: new Date(),
+        updatedAt: new Date(),
+      }).where(and(eq(environmentLeases.id, id), eq(environmentLeases.status, "active")))
+        .returning().then((rows) => rows[0] ?? null);
+      return row ? toEnvironmentLease(row) : null;
+    },
+
     updateLeaseMetadata: async (
       id: string,
       metadata: Record<string, unknown> | null,
