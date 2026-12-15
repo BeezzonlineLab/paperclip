@@ -31,7 +31,10 @@ const mockEnvironmentService = vi.hoisted(() => ({
   getById: vi.fn(),
   releaseLease: vi.fn(),
   mergeActiveLeaseMetadata: vi.fn(async (_id: string, metadata: Record<string, unknown>) => ({
-    id: _id, provider: "daytona", providerLeaseId: "provider-lease-1", metadata,
+    id: _id, provider: "daytona", providerLeaseId: "provider-lease-1", metadata: {
+      sandboxId: "sandbox-1", sandboxName: "paperclip-probe", templateKind: "snapshot",
+      templateRef: "snapshot-1", ...metadata,
+    },
   })),
   listBoundCompanyIds: vi.fn(async () => [] as string[]),
   findManagedSandboxEnvironment: vi.fn(async () => null as Record<string, unknown> | null),
