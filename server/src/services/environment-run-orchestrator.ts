@@ -426,14 +426,14 @@ export function environmentRunOrchestrator(
       if (environment.driver !== "plugin" || adapterType !== "paperclip_runner" || lease.metadata?.pluginId !== binding.pluginId || !await environmentRuntime.supportsTasks({ lease })) {
         throw new EnvironmentRunError("workspace_realization_failed", "The execution plugin cannot access this managed workspace.", { environmentId: environment.id });
       }
-      const updated = await environmentsSvc.updateLeaseMetadata(lease.id, { ...lease.metadata, workspaceProvider: binding });
+      const updated = await environmentsSvc.mergeActiveLeaseMetadata(lease.id, { workspaceProvider: binding });
       if (!updated) throw new Error("Workspace execution lease disappeared");
       lease = updated;
     }
     const freshWorkspace = freshWorkspaceSchema.safeParse(persistedExecutionWorkspace?.metadata?.workspaceProviderFresh ??
       persistedExecutionWorkspace?.metadata?.runnerTaskFreshWorkspace);
     if (environment.driver === "plugin" && freshWorkspace.success) {
-      const updated = await environmentsSvc.updateLeaseMetadata(lease.id, { ...lease.metadata, freshWorkspace: freshWorkspace.data });
+      const updated = await environmentsSvc.mergeActiveLeaseMetadata(lease.id, { freshWorkspace: freshWorkspace.data });
       if (!updated) throw new Error("Workspace execution lease disappeared");
       lease = updated;
     }
@@ -480,6 +480,9 @@ export function environmentRunOrchestrator(
             ? workspaceRealizationResult.cwd.trim()
             : null;
         workspaceRealization = parseObject(workspaceRealizationResult.metadata?.workspaceRealization);
+        if (environment.driver !== "local" && realizedWorkspaceCwd) {
+          lease = { ...lease, metadata: { ...lease.metadata, remoteCwd: realizedWorkspaceCwd } };
+        }
       } catch (err) {
         throw new EnvironmentRunError(
           "workspace_realization_failed",
@@ -494,7 +497,12 @@ export function environmentRunOrchestrator(
     }
 
     const provisionCommand = workspaceRealizationRequest.runtimeOverlay.provisionCommand?.trim() ?? "";
-    const realizedCwd =
+    const workspaceAuthoritativeRoot =
+      (pluginTaskWorkspace || workspaceRealization.mode === "in_place") &&
+      typeof workspaceRealization.authoritativeRoot === "string" && workspaceRealization.authoritativeRoot.trim().length > 0
+        ? workspaceRealization.authoritativeRoot.trim()
+        : null;
+    const realizedCwd = workspaceAuthoritativeRoot ??
       realizedWorkspaceCwd ??
       (typeof lease.metadata?.remoteCwd === "string" && lease.metadata.remoteCwd.trim().length > 0
         ? lease.metadata.remoteCwd.trim()
@@ -559,14 +567,12 @@ export function environmentRunOrchestrator(
 
     // Step 3: Persist realization metadata on lease and execution workspace
     if (Object.keys(workspaceRealization).length > 0) {
-      const nextLeaseMetadata = {
-        ...(lease.metadata ?? {}),
+      const updatedLease = await environmentsSvc.mergeActiveLeaseMetadata(lease.id, {
+        ...(environment.driver !== "local" && realizedCwd ? { remoteCwd: realizedCwd } : {}),
         workspaceRealization,
-      };
-      const updatedLease = await environmentsSvc.updateLeaseMetadata(lease.id, nextLeaseMetadata);
-      if (updatedLease) {
-        lease = updatedLease;
-      }
+      });
+      if (!updatedLease) throw new EnvironmentRunError("workspace_realization_failed", "Workspace lease is no longer active.");
+      lease = updatedLease;
       if (persistedExecutionWorkspace) {
         const updatedEw = await executionWorkspacesSvc.update(persistedExecutionWorkspace.id, {
           metadata: {

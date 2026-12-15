@@ -35,6 +35,7 @@ vi.mock("../services/environments.js", () => ({
     acquireLease: vi.fn(),
     releaseLease: vi.fn(),
     updateLeaseMetadata: mockUpdateLeaseMetadata,
+    mergeActiveLeaseMetadata: mockUpdateLeaseMetadata,
   })),
 }));
 
@@ -253,7 +254,7 @@ describe("environmentRunOrchestrator — realizeForRun", () => {
       leaseId: "lease-1",
     });
 
-    mockUpdateLeaseMetadata.mockResolvedValue(null);
+    mockUpdateLeaseMetadata.mockImplementation(async (id, metadata) => makeLease({ id, metadata }));
     mockUpdateExecutionWorkspace.mockResolvedValue(null);
     mockLogActivity.mockResolvedValue(undefined);
   });
@@ -303,6 +304,29 @@ describe("environmentRunOrchestrator — realizeForRun", () => {
     expect(mockResolveEnvironmentExecutionTarget).toHaveBeenCalledOnce();
   });
 
+  it("persists the realized remote cwd before resolving the sandbox target", async () => {
+    const lease = makeLease({ metadata: { namespace: "paperclip-kdl", remoteCwd: "/old" } });
+    mockUpdateLeaseMetadata.mockImplementation(async (_id, metadata) => ({ ...lease, metadata: { ...lease.metadata, ...metadata } }));
+    const runtime = makeMockRuntime();
+    const orchestrator = environmentRunOrchestrator(mockDb, { environmentRuntime: runtime });
+    await orchestrator.realizeForRun(makeRealizeInput({ environment: makeEnvironment("sandbox"), lease }));
+    expect(mockUpdateLeaseMetadata).toHaveBeenCalledWith(lease.id, expect.objectContaining({
+      remoteCwd: "/workspace/project",
+    }));
+    expect(mockResolveEnvironmentExecutionTarget).toHaveBeenCalledWith(expect.objectContaining({
+      lease: expect.objectContaining({ metadata: expect.objectContaining({ namespace: "paperclip-kdl", remoteCwd: "/workspace/project" }) }),
+    }));
+    expect(mockUpdateLeaseMetadata.mock.invocationCallOrder[0]).toBeLessThan(mockResolveEnvironmentExecutionTarget.mock.invocationCallOrder[0]);
+  });
+
+  it("does not resolve a target when the lease is no longer active", async () => {
+    mockUpdateLeaseMetadata.mockResolvedValue(null);
+    const orchestrator = environmentRunOrchestrator(mockDb, { environmentRuntime: makeMockRuntime() });
+    await expect(orchestrator.realizeForRun(makeRealizeInput({ environment: makeEnvironment("sandbox") })))
+      .rejects.toThrow("Workspace lease is no longer active");
+    expect(mockResolveEnvironmentExecutionTarget).not.toHaveBeenCalled();
+  });
+
   it("uses an in-place authoritative root on the adapter execution target", async () => {
     mockResolveEnvironmentExecutionTarget.mockResolvedValue({
       kind: "remote",
@@ -311,7 +335,7 @@ describe("environmentRunOrchestrator — realizeForRun", () => {
     });
     const runtime = makeMockRuntime({
       realizeWorkspace: vi.fn().mockResolvedValue({
-        cwd: "/app",
+        cwd: "/copied/workspace",
         metadata: {
           workspaceRealization: {
             version: 1,
@@ -340,6 +364,7 @@ describe("environmentRunOrchestrator — realizeForRun", () => {
         outboundRestorePaths: [],
       },
     }));
+    expect(mockUpdateLeaseMetadata).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ remoteCwd: "/app" }));
   });
 
   it("realization failure: runtime.realizeWorkspace throws → EnvironmentRunError with code workspace_realization_failed", async () => {

@@ -307,6 +307,11 @@ export function agentEnvironmentTestService(db: Db, pluginWorkerManager?: Plugin
           typeof realized.cwd === "string" && realized.cwd.trim().length > 0
             ? realized.cwd.trim()
             : null;
+        if (realizedCwd) {
+          const updated = await environmentsSvc.mergeActiveLeaseMetadata(leaseRecord.lease.id, { remoteCwd: realizedCwd });
+          if (!updated) throw new Error("Environment test lease is no longer active.");
+          leaseRecord.lease = updated;
+        }
       }
     } catch (err) {
       await releaseLease("failed");

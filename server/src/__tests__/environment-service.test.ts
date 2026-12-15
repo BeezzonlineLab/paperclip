@@ -230,6 +230,21 @@ describeEmbeddedPostgres("environmentService leases", () => {
     expect(released?.releasedAt).not.toBeNull();
   });
 
+  it("merges concurrent active lease metadata without losing unrelated keys", async () => {
+    const { companyId, environmentId, runId } = await seedEnvironment();
+    const lease = await svc.acquireLease({ companyId, environmentId, heartbeatRunId: runId,
+      metadata: { namespace: "paperclip-kdl" } });
+    const updates = await Promise.all([
+      svc.mergeActiveLeaseMetadata(lease.id, { remoteCwd: "/workspace/project" }),
+      svc.mergeActiveLeaseMetadata(lease.id, { workspaceProvider: { pluginId: "plugin" } }),
+    ]);
+    expect(updates.every(Boolean)).toBe(true);
+    expect((await svc.getLeaseById(lease.id))?.metadata).toMatchObject({ namespace: "paperclip-kdl",
+      remoteCwd: "/workspace/project", workspaceProvider: { pluginId: "plugin" } });
+    await svc.releaseLease(lease.id);
+    expect(await svc.mergeActiveLeaseMetadata(lease.id, { remoteCwd: "/stale" })).toBeNull();
+  });
+
   it("releases all active leases for a run without touching unrelated rows", async () => {
     const { companyId, agentId, environmentId, runId } = await seedEnvironment();
     const otherRunId = randomUUID();
