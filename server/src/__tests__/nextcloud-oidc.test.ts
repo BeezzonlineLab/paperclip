@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextcloudOidcConfig } from "../auth/nextcloud-oidc.js";
+import { nextcloudOidcConfig, nextcloudProfile } from "../auth/nextcloud-oidc.js";
 
 describe("Nextcloud OIDC configuration", () => {
   it("is disabled by default", () => {
@@ -24,5 +24,18 @@ describe("Nextcloud OIDC configuration", () => {
       PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_ID: "client",
       PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
     })).toThrow();
+  });
+});
+
+describe("Nextcloud identity policy", () => {
+  const profile = { sub: "stable-id", email: "user@example.test", groups: ["paperclip-access"] };
+  it("uses the subject without trusting email verification", () => {
+    expect(nextcloudProfile("stable-id", profile)).toMatchObject({
+      id: "stable-id", emailVerified: false,
+    });
+  });
+  it("rejects a different subject or missing group", () => {
+    expect(nextcloudProfile("other", profile)).toBeNull();
+    expect(nextcloudProfile("stable-id", { ...profile, groups: [] })).toBeNull();
   });
 });

@@ -1,6 +1,19 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
 
+export function nextcloudProfile(
+  subject: unknown,
+  profile: Record<string, unknown>,
+) {
+  if (typeof subject !== "string" || !subject || profile.sub !== subject ||
+      typeof profile.email !== "string" || !profile.email ||
+      !Array.isArray(profile.groups) || !profile.groups.includes("paperclip-access")) return null;
+  return {
+    id: subject, email: profile.email, emailVerified: false,
+    name: typeof profile.name === "string" ? profile.name : subject,
+  };
+}
+
 export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): ReturnType<typeof genericOAuth> | null {
   if (env.PAPERCLIP_NEXTCLOUD_SSO_ENABLED !== "true") return null;
   const issuer = env.PAPERCLIP_NEXTCLOUD_OIDC_ISSUER?.replace(/\/$/, "");
@@ -13,7 +26,7 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
   // Nextcloud's discovery URL may differ from its issuer URL.
   const discovery = env.PAPERCLIP_NEXTCLOUD_OIDC_DISCOVERY_URL || discoveryUrl;
   if (!discovery.startsWith("https://")) throw new Error("OIDC discovery must use HTTPS");
-  let metadata: Promise<{ issuer: string; jwks_uri: string }> | undefined;
+  let metadata: Promise<{ issuer: string; jwks_uri: string; userinfo_endpoint?: string }> | undefined;
   let jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
   return genericOAuth({
     config: [{
@@ -31,7 +44,7 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
           metadata ??= fetch(discovery, { redirect: "error", signal: AbortSignal.timeout(10000) })
             .then(async (res) => {
               if (!res.ok) throw new Error("OIDC discovery failed");
-              const doc = await res.json() as { issuer: string; jwks_uri: string };
+              const doc = await res.json() as { issuer: string; jwks_uri: string; userinfo_endpoint?: string };
               if (doc.issuer !== issuer || !doc.jwks_uri?.startsWith("https://")) throw new Error("Invalid OIDC metadata");
               return doc;
             }).catch((error) => { metadata = undefined; throw error; });
@@ -40,13 +53,19 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
           const { payload } = await jwtVerify(tokens.idToken, jwks, {
             issuer, audience: clientId, algorithms: ["RS256"], requiredClaims: ["sub", "exp", "iat"],
           });
-          if (typeof payload.sub !== "string" || !payload.sub ||
-              typeof payload.email !== "string" || !payload.email ||
-              !Array.isArray(payload.groups) || !payload.groups.includes("paperclip-access")) return null;
-          return {
-            id: payload.sub, email: payload.email, emailVerified: false,
-            name: typeof payload.name === "string" ? payload.name : payload.sub,
-          };
+          if (typeof payload.sub !== "string" || !payload.sub) return null;
+          let profile: Record<string, unknown> = payload;
+          if (typeof payload.email !== "string" || !Array.isArray(payload.groups)) {
+            if (!tokens.accessToken || !doc.userinfo_endpoint?.startsWith("https://")) return null;
+            const response = await fetch(doc.userinfo_endpoint, {
+              headers: { Authorization: `Bearer ${tokens.accessToken}` },
+              redirect: "error", signal: AbortSignal.timeout(10000),
+            });
+            if (!response.ok) return null;
+            profile = await response.json() as Record<string, unknown>;
+            if (profile.sub !== payload.sub) return null;
+          }
+          return nextcloudProfile(payload.sub, profile);
         } catch {
           return null;
         }
