@@ -20,6 +20,11 @@ export function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const { data: nextcloudEnabled } = useQuery({
+    queryKey: ["auth", "nextcloud-enabled"],
+    queryFn: authApi.nextcloudEnabled,
+    retry: false,
+  });
   const errorId = "auth-error";
 
   const nextPath = useMemo(
@@ -95,6 +100,11 @@ export function AuthPage() {
               ? "Use your email and password to access this instance."
               : "Create an account for this instance. Email confirmation is not required in v1."}
           </p>
+          {mode === "sign_in" && nextcloudEnabled && (
+            <Button className="mt-4" variant="outline" onClick={() => {
+              void authApi.startNextcloud().catch((err) => setError(String(err)));
+            }}>Sign in with Nextcloud</Button>
+          )}
 
           <form
             className="mt-6 space-y-4"

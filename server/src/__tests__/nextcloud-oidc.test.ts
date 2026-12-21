@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { nextcloudOidcConfig } from "../auth/nextcloud-oidc.js";
+
+describe("Nextcloud OIDC configuration", () => {
+  it("is disabled by default", () => {
+    expect(nextcloudOidcConfig({})).toBeNull();
+  });
+
+  it("fails closed when enabled without credentials or HTTPS", () => {
+    expect(() => nextcloudOidcConfig({ PAPERCLIP_NEXTCLOUD_SSO_ENABLED: "true" })).toThrow();
+    expect(() => nextcloudOidcConfig({
+      PAPERCLIP_NEXTCLOUD_SSO_ENABLED: "true",
+      PAPERCLIP_NEXTCLOUD_OIDC_ISSUER: "http://example.test",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_ID: "client",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
+    })).toThrow();
+  });
+
+  it("rejects insecure discovery", () => {
+    expect(() => nextcloudOidcConfig({
+      PAPERCLIP_NEXTCLOUD_SSO_ENABLED: "true",
+      PAPERCLIP_NEXTCLOUD_OIDC_ISSUER: "https://example.test",
+      PAPERCLIP_NEXTCLOUD_OIDC_DISCOVERY_URL: "http://example.test",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_ID: "client",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
+    })).toThrow();
+  });
+});
