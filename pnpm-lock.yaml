@@ -1055,6 +1055,9 @@ importers:
       jsdom:
         specifier: ^30.0.1
         version: 30.0.1(@noble/hashes@2.4.0)
+      jose:
+        specifier: ^6.1.0
+        version: 6.2.10
       light-my-request:
         specifier: ^6.6.0
         version: 6.6.0

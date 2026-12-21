@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { nextcloudOidcConfig } from "./nextcloud-oidc.js";
 import {
   workspaceLoginHandoffPlugin,
   type WorkspaceHandoffExpectedIdentity,
@@ -257,6 +258,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     publicUrl,
   });
 
+  const nextcloud = nextcloudOidcConfig();
+  const handoff = resolveWorkspaceHandoffIdentity(config);
   const authConfig = {
     baseURL: baseUrl,
     secret,
@@ -284,9 +287,10 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     // Registered only for a managed workspace instance: the plugin is what makes
     // `Open workspace` password-independent, and a control-plane instance that
     // was never handed a workspace key must not expose the exchange at all.
-    ...(resolveWorkspaceHandoffIdentity(config)
-      ? {
-          plugins: [
+    ...(nextcloud ? { account: { accountLinking: { disableImplicitLinking: true } } } : {}),
+    plugins: [
+            ...(nextcloud ? [nextcloud] : []),
+            ...(handoff ? [
             workspaceLoginHandoffPlugin({
               db,
               // Re-resolved per exchange so a hot restart cannot keep validating
@@ -300,9 +304,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
                   origin: null,
                 },
             }),
+            ] : []),
           ],
-        }
-      : {}),
   };
 
   if (!baseUrl) {
@@ -356,6 +359,10 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
 export function createBetterAuthHandler(auth: BetterAuthHandlerTarget): RequestHandler {
   const handler = toNodeHandler(auth);
   return (req, res, next) => {
+    if (req.method === "GET" && req.path === "/api/auth/nextcloud-status") {
+      res.json({ enabled: process.env.PAPERCLIP_NEXTCLOUD_SSO_ENABLED === "true" });
+      return;
+    }
     void Promise.resolve(handler(req, res)).catch(next);
   };
 }
