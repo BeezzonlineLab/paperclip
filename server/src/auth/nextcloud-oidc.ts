@@ -1,11 +1,14 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 
 const nonceContext = new AsyncLocalStorage<string>();
 const nonceCookie = "__Host-paperclip-nextcloud-nonce";
+function nonceCookieForState(state: string) {
+  return nonceCookie + "-" + createHash("sha256").update(state).digest("hex");
+}
 
 export function nextcloudNonceMiddleware(): RequestHandler {
   return (req, res, next) => {
@@ -14,25 +17,29 @@ export function nextcloudNonceMiddleware(): RequestHandler {
         (req.path === "/api/auth/sign-in/oauth2" || req.path === "/api/auth/oauth2/link") &&
         req.body?.providerId === "nextcloud") {
       const nonce = randomBytes(32).toString("base64url");
-      res.cookie(nonceCookie, nonce, { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: 600000 });
-      if (req.path === "/api/auth/oauth2/link") {
-        // Better Auth 1.6 does not apply authorizationUrlParams to the link endpoint.
-        const json = res.json.bind(res);
-        res.json = (body: { url?: string }) => {
-          if (typeof body?.url === "string") {
-            const url = new URL(body.url);
-            url.searchParams.set("nonce", nonce);
-            body = { ...body, url: url.toString() };
-          }
-          return json(body);
-        };
-      }
+      const json = res.json.bind(res);
+      res.json = (body: { url?: string }) => {
+        if (typeof body?.url === "string") {
+          const url = new URL(body.url);
+          const state = url.searchParams.get("state");
+          if (!state) return res.status(500).send("Missing OAuth state");
+          // Better Auth 1.6 does not apply authorizationUrlParams to the link endpoint.
+          url.searchParams.set("nonce", nonce);
+          res.cookie(nonceCookieForState(state), nonce, {
+            secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: 600000,
+          });
+          body = { ...body, url: url.toString() };
+        }
+        return json(body);
+      };
       return nonceContext.run(nonce, next);
     }
     if (req.method === "GET" && req.path === "/api/auth/oauth2/callback/nextcloud") {
+      if (typeof req.query.state !== "string" || !req.query.state) return next();
+      const cookieName = nonceCookieForState(req.query.state);
       const nonce = req.headers.cookie?.split(";").map((part) => part.trim())
-        .find((part) => part.startsWith(nonceCookie + "="))?.slice(nonceCookie.length + 1);
-      res.clearCookie(nonceCookie, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
+        .find((part) => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
+      res.clearCookie(cookieName, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
       if (nonce && /^[A-Za-z0-9_-]{43}$/.test(nonce)) return nonceContext.run(nonce, next);
     }
     next();
