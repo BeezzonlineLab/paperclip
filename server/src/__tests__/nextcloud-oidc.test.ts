@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { nextcloudOidcConfig, nextcloudProfile } from "../auth/nextcloud-oidc.js";
+import { nextcloudOidcConfig, nextcloudProfile, nextcloudNonceMiddleware } from "../auth/nextcloud-oidc.js";
+import type { Request, Response } from "express";
+
+async function withNonce<T>(run: (nonce: string) => Promise<T>): Promise<T> {
+  vi.stubEnv("PAPERCLIP_NEXTCLOUD_SSO_ENABLED", "true");
+  let nonce = "";
+  const middleware = nextcloudNonceMiddleware();
+  middleware(
+    { method: "POST", path: "/api/auth/sign-in/oauth2", body: { providerId: "nextcloud" } } as Request,
+    { cookie: (_name: string, value: string) => { nonce = value; } } as unknown as Response,
+    () => {},
+  );
+  return new Promise<T>((resolve, reject) => {
+    middleware(
+      { method: "GET", path: "/api/auth/oauth2/callback/nextcloud", headers: {
+        cookie: `__Host-paperclip-nextcloud-nonce=${nonce}`,
+      } } as Request,
+      { clearCookie: () => {} } as unknown as Response,
+      () => { void run(nonce).then(resolve, reject); },
+    );
+  });
+}
 
 describe("Nextcloud OIDC configuration", () => {
   it("is disabled by default", () => {
@@ -29,7 +50,7 @@ describe("Nextcloud OIDC configuration", () => {
 });
 
 describe("Nextcloud signed tokens", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
   it("rejects invalid signatures, issuer, audience and expiry", async () => {
     const { privateKey, publicKey } = await generateKeyPair("RS256");
     const { privateKey: otherKey } = await generateKeyPair("RS256");
@@ -45,15 +66,18 @@ describe("Nextcloud signed tokens", () => {
       PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
     })!;
     const getUserInfo = plugin.options.config[0]!.getUserInfo!;
-    const sign = (issuer = "https://example.test", audience = "client", key = privateKey, expired = false) =>
-      new SignJWT({ sub: "stable", email: "u@example.test", groups: ["paperclip-access"] })
+    await withNonce(async (nonce) => {
+    const sign = (issuer = "https://example.test", audience = "client", key = privateKey, expired = false, tokenNonce = nonce) =>
+      new SignJWT({ sub: "stable", email: "u@example.test", groups: ["paperclip-access"], nonce: tokenNonce })
         .setProtectedHeader({ alg: "RS256", kid: "test" }).setIssuer(issuer)
         .setAudience(audience).setIssuedAt().setExpirationTime(expired ? 1 : "5m").sign(key);
     expect(await getUserInfo({ idToken: await sign() })).toMatchObject({ id: "stable" });
     for (const token of [
       await sign("https://wrong.test"), await sign(undefined, "wrong"),
       await sign(undefined, undefined, otherKey), await sign(undefined, undefined, privateKey, true),
+      await sign(undefined, undefined, privateKey, false, "wrong"),
     ]) expect(await getUserInfo({ idToken: token })).toBeNull();
+    });
   });
 
   it("binds userinfo to the signed subject when groups are not in the ID token", async () => {
@@ -76,12 +100,14 @@ describe("Nextcloud signed tokens", () => {
       PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_ID: "client",
       PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
     })!;
-    const token = await new SignJWT({ sub: "stable" }).setProtectedHeader({ alg: "RS256", kid: "test" })
+    await withNonce(async (nonce) => {
+    const token = await new SignJWT({ sub: "stable", nonce }).setProtectedHeader({ alg: "RS256", kid: "test" })
       .setIssuer("https://example.test").setAudience("client").setIssuedAt().setExpirationTime("5m").sign(privateKey);
     const getUserInfo = plugin.options.config[0]!.getUserInfo!;
     expect(await getUserInfo({ idToken: token, accessToken: "test" })).toMatchObject({ id: "stable" });
     subject = "other";
     expect(await getUserInfo({ idToken: token, accessToken: "test" })).toBeNull();
+    });
   });
 });
 

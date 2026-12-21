@@ -1,5 +1,49 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { RequestHandler } from "express";
+
+const nonceContext = new AsyncLocalStorage<string>();
+const nonceCookie = "__Host-paperclip-nextcloud-nonce";
+
+export function nextcloudNonceMiddleware(): RequestHandler {
+  return (req, res, next) => {
+    if (process.env.PAPERCLIP_NEXTCLOUD_SSO_ENABLED !== "true") return next();
+    if (req.method === "POST" &&
+        (req.path === "/api/auth/sign-in/oauth2" || req.path === "/api/auth/oauth2/link") &&
+        req.body?.providerId === "nextcloud") {
+      const nonce = randomBytes(32).toString("base64url");
+      res.cookie(nonceCookie, nonce, { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: 600000 });
+      if (req.path === "/api/auth/oauth2/link") {
+        // Better Auth 1.6 does not apply authorizationUrlParams to the link endpoint.
+        const json = res.json.bind(res);
+        res.json = (body: { url?: string }) => {
+          if (typeof body?.url === "string") {
+            const url = new URL(body.url);
+            url.searchParams.set("nonce", nonce);
+            body = { ...body, url: url.toString() };
+          }
+          return json(body);
+        };
+      }
+      return nonceContext.run(nonce, next);
+    }
+    if (req.method === "GET" && req.path === "/api/auth/oauth2/callback/nextcloud") {
+      const nonce = req.headers.cookie?.split(";").map((part) => part.trim())
+        .find((part) => part.startsWith(nonceCookie + "="))?.slice(nonceCookie.length + 1);
+      res.clearCookie(nonceCookie, { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
+      if (nonce && /^[A-Za-z0-9_-]{43}$/.test(nonce)) return nonceContext.run(nonce, next);
+    }
+    next();
+  };
+}
+
+function matchesNonce(value: unknown): boolean {
+  const expected = nonceContext.getStore();
+  return typeof value === "string" && !!expected && value.length === expected.length &&
+    timingSafeEqual(Buffer.from(value), Buffer.from(expected));
+}
 
 export function nextcloudProfile(
   subject: unknown,
@@ -36,6 +80,11 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
       issuer,
       discoveryUrl: discovery,
       pkce: true,
+      authorizationUrlParams: () => {
+        const nonce = nonceContext.getStore();
+        if (!nonce) throw new Error("Missing OIDC nonce");
+        return { nonce };
+      },
       scopes: ["openid", "profile", "email", "groups"],
       disableSignUp: true,
       getUserInfo: async (tokens) => {
@@ -53,6 +102,7 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
           const { payload } = await jwtVerify(tokens.idToken, jwks, {
             issuer, audience: clientId, algorithms: ["RS256"], requiredClaims: ["sub", "exp", "iat"],
           });
+          if (!matchesNonce(payload.nonce)) return null;
           if (typeof payload.sub !== "string" || !payload.sub) return null;
           let profile: Record<string, unknown> = payload;
           if (typeof payload.email !== "string" || !Array.isArray(payload.groups)) {
