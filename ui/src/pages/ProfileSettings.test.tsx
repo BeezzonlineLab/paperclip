@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProfileSettings } from "./ProfileSettings";
 
 const mockAuthApi = vi.hoisted(() => ({
+  nextcloudEnabled: async () => false,
   getSession: vi.fn(),
   signInEmail: vi.fn(),
   signUpEmail: vi.fn(),

@@ -32,6 +32,11 @@ export function ProfileSettings() {
     queryFn: () => authApi.getSession(),
     retry: false,
   });
+  const { data: nextcloudEnabled } = useQuery({
+    queryKey: ["auth", "nextcloud-enabled"],
+    queryFn: authApi.nextcloudEnabled,
+    retry: false,
+  });
 
   useEffect(() => {
     setBreadcrumbs([
@@ -140,6 +145,11 @@ export function ProfileSettings() {
 
   return (
     <div className="max-w-4xl space-y-6">
+      {nextcloudEnabled && (
+        <Button variant="outline" onClick={() => {
+          void authApi.startNextcloud(true).catch((err) => setActionError(String(err)));
+        }}>Link Nextcloud account</Button>
+      )}
       <div className="space-y-2">
         <div className="flex items-center gap-2">
           <UserRoundPen className="h-5 w-5 text-muted-foreground" />
