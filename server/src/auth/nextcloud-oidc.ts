@@ -1,46 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import type { RequestHandler } from "express";
-
-const nonceContext = new AsyncLocalStorage<{ nonce?: string; candidates?: string[]; consume?: (nonce: string) => void }>();
-const nonceCookie = "__Host-paperclip-nextcloud-nonce";
-const cookieFor = (nonce: string) => `${nonceCookie}-${createHash("sha256").update(nonce).digest("hex")}`;
-
-export function nextcloudNonceMiddleware(): RequestHandler {
-  return (req, res, next) => {
-    if (process.env.PAPERCLIP_NEXTCLOUD_SSO_ENABLED !== "true") return next();
-    if (req.method === "POST" &&
-        (req.path === "/api/auth/sign-in/oauth2" || req.path === "/api/auth/oauth2/link") &&
-        req.body?.providerId === "nextcloud") {
-      const nonce = randomBytes(32).toString("base64url");
-      res.cookie(cookieFor(nonce), nonce, {
-        secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: 600000,
-      });
-      return nonceContext.run({ nonce }, next);
-    }
-    if (req.method === "GET" && req.path === "/api/auth/oauth2/callback/nextcloud") {
-      if (typeof req.query.state !== "string" || !req.query.state) return next();
-      const candidates = (req.headers.cookie ?? "").split(";").slice(0, 100).flatMap((part) => {
-        const [name, value] = part.trim().split("=");
-        return value && /^[A-Za-z0-9_-]{43}$/.test(value) && name === cookieFor(value) ? [value] : [];
-      });
-      return nonceContext.run({ candidates, consume: (nonce) => {
-        res.clearCookie(cookieFor(nonce), { secure: true, httpOnly: true, sameSite: "lax", path: "/" });
-      } }, next);
-    }
-    next();
-  };
-}
-
-function matchesNonce(value: unknown): boolean {
-  const context = nonceContext.getStore();
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
-  const matched = context?.candidates?.some((expected) => timingSafeEqual(Buffer.from(value), Buffer.from(expected)));
-  if (matched) context?.consume?.(value);
-  return !!matched;
-}
 
 export function nextcloudProfile(
   subject: unknown,
@@ -77,11 +36,6 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
       issuer,
       discoveryUrl: discovery,
       pkce: true,
-      authorizationUrlParams: () => {
-        const nonce = nonceContext.getStore()?.nonce;
-        if (!nonce) throw new Error("Missing OIDC nonce");
-        return { nonce };
-      },
       scopes: ["openid", "profile", "email", "groups"],
       disableSignUp: true,
       getUserInfo: async (tokens) => {
@@ -99,7 +53,6 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
           const { payload } = await jwtVerify(tokens.idToken, jwks, {
             issuer, audience: clientId, algorithms: ["RS256"], requiredClaims: ["sub", "exp", "iat"],
           });
-          if (!matchesNonce(payload.nonce)) return null;
           if (typeof payload.sub !== "string" || !payload.sub) return null;
           let profile: Record<string, unknown> = payload;
           if (typeof payload.email !== "string" || !Array.isArray(payload.groups)) {

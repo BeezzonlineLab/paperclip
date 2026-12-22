@@ -158,8 +158,8 @@ export const authApi = {
     return (await res.json()).enabled === true;
   },
   startNextcloud: async (link = false) => {
-    const result = await authPost(link ? "/oauth2/link" : "/sign-in/oauth2", {
-      providerId: "nextcloud",
+    const result = await authPost(link ? "/link-social" : "/sign-in/social", {
+      provider: "nextcloud",
       callbackURL: link ? window.location.pathname : "/",
     });
     if (typeof result?.url !== "string") throw new Error("Missing authorization URL");

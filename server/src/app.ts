@@ -44,7 +44,6 @@ import { emailRoutes, emailWebhookRoutes } from "./routes/email.js";
 import { toolActionDeliveryService } from "./services/tool-action-delivery.js";
 import { registerAssignedMcpGateway } from "./services/native-runtime/assigned-mcp-tools.js";
 import express, { Router, type Request as ExpressRequest } from "express";
-import { nextcloudNonceMiddleware } from "./auth/nextcloud-oidc.js";
 import {
   createServer as createHttpServer,
   type Server as HttpServer,
@@ -671,7 +670,6 @@ export async function createApp(
   app.use(skillAccessRequestContext);
   app.use("/api/auth", authRoutes(db));
   if (opts.betterAuthHandler) {
-    app.use(nextcloudNonceMiddleware());
     app.all("/api/auth/{*authPath}", opts.betterAuthHandler);
   }
   app.use(llmRoutes(db));

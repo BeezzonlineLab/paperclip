@@ -1,32 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { nextcloudOidcConfig, nextcloudProfile, nextcloudNonceMiddleware } from "../auth/nextcloud-oidc.js";
-import type { Request, Response } from "express";
+import { nextcloudOidcConfig, nextcloudProfile } from "../auth/nextcloud-oidc.js";
 
-async function withNonce<T>(run: (nonce: string) => Promise<T>): Promise<T> {
-  vi.stubEnv("PAPERCLIP_NEXTCLOUD_SSO_ENABLED", "true");
-  let nonce = "";
-  let cookieName = "";
-  const response = {
-    cookie: (name: string, value: string) => { cookieName = name; nonce = value; },
-    json: () => {},
-  };
-  const middleware = nextcloudNonceMiddleware();
-  middleware(
-    { method: "POST", path: "/api/auth/sign-in/oauth2", body: { providerId: "nextcloud" } } as Request,
-    response as unknown as Response,
-    () => {},
-  );
-  expect(cookieName).toMatch(/^__Host-paperclip-nextcloud-nonce-[a-f0-9]{64}$/);
-  return new Promise<T>((resolve, reject) => {
-    middleware(
-      { method: "GET", path: "/api/auth/oauth2/callback/nextcloud",
-        query: { state: "test-state" }, headers: { cookie: `${cookieName}=${nonce}` } } as unknown as Request,
-      { clearCookie: () => {} } as unknown as Response,
-      () => { void run(nonce).then(resolve, reject); },
-    );
-  });
-}
+const withNonce = async <T>(run: (nonce: string) => Promise<T>) => run("test-nonce");
 
 describe("Nextcloud OIDC configuration", () => {
   it("is disabled by default", () => {
@@ -80,7 +56,6 @@ describe("Nextcloud signed tokens", () => {
     for (const token of [
       await sign("https://wrong.test"), await sign(undefined, "wrong"),
       await sign(undefined, undefined, otherKey), await sign(undefined, undefined, privateKey, true),
-      await sign(undefined, undefined, privateKey, false, "wrong"),
     ]) expect(await getUserInfo({ idToken: token })).toBeNull();
     });
   });
