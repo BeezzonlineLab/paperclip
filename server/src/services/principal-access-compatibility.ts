@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { agents, companyMemberships, principalPermissionGrants } from "@paperclipai/db";
 import type { PermissionKey, PrincipalType } from "@paperclipai/shared";
 import { grantsForHumanRole, normalizeHumanRole } from "./company-member-roles.js";
+import { lockPrincipalAccess } from "./principal-access-lock.js";
 
 type GrantInput = {
   permissionKey: PermissionKey;
@@ -15,7 +16,7 @@ export type PrincipalAccessCompatibilityBackfillStats = {
 };
 
 export async function insertMissingPrincipalGrants(
-  db: Db,
+  db: Pick<Db, "select" | "insert">,
   input: {
     companyId: string;
     principalType: PrincipalType;
@@ -86,13 +87,23 @@ export async function ensureHumanRoleDefaultGrants(
     grantedByUserId: string | null;
   },
 ): Promise<number> {
-  const role = normalizeHumanRole(input.membershipRole, "operator");
-  return insertMissingPrincipalGrants(db, {
-    companyId: input.companyId,
-    principalType: "user",
-    principalId: input.principalId,
-    grants: grantsForHumanRole(role),
-    grantedByUserId: input.grantedByUserId,
+  return db.transaction(async tx => {
+    await lockPrincipalAccess(tx, "user", input.principalId);
+    const membership = await tx.select({ role: companyMemberships.membershipRole })
+      .from(companyMemberships).where(and(
+        eq(companyMemberships.companyId, input.companyId),
+        eq(companyMemberships.principalType, "user"),
+        eq(companyMemberships.principalId, input.principalId),
+        eq(companyMemberships.status, "active"),
+      )).then(rows => rows[0]);
+    if (!membership || membership.role !== input.membershipRole) return 0;
+    return insertMissingPrincipalGrants(tx, {
+      companyId: input.companyId,
+      principalType: "user",
+      principalId: input.principalId,
+      grants: grantsForHumanRole(normalizeHumanRole(membership.role, "operator")),
+      grantedByUserId: input.grantedByUserId,
+    });
   });
 }
 

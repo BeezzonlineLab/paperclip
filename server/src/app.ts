@@ -152,6 +152,9 @@ import { llmRoutes } from "./routes/llms.js";
 import { authRoutes } from "./routes/auth.js";
 import { assetRoutes } from "./routes/assets.js";
 import { accessRoutes } from "./routes/access.js";
+import { nextcloudSyncConfig, nextcloudSyncRoutes } from "./routes/nextcloud-sync.js";
+import { reconcileOrphanedNextcloudAccess } from "./services/nextcloud-managed-inventory.js";
+import { accessService } from "./services/access.js";
 import { pluginRoutes } from "./routes/plugins.js";
 import {
   mcpGatewayProtocolRoutes,
@@ -657,6 +660,19 @@ export async function createApp(
   // board/agent bearer authentication. Mount before actorMiddleware so its
   // per-session Bearer cannot be mistaken for an agent API key.
   app.use(voiceWebhookRoutes(db, chatChannels.voice));
+  // Dedicated machine authentication; never treat this token as a Board credential.
+  const nextcloudSync = nextcloudSyncConfig();
+  if (nextcloudSync && process.env.PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN?.trim()) {
+    throw new Error("Nextcloud sync is incompatible with cloud tenant access writes");
+  }
+  if (nextcloudSync && opts.deploymentMode !== "authenticated") {
+    throw new Error("Nextcloud sync requires authenticated deployment mode");
+  }
+  if (nextcloudSync) {
+    const access = accessService(db);
+    app.use("/api", nextcloudSyncRoutes(nextcloudSync, access.reconcileNextcloudViewer, undefined,
+      () => reconcileOrphanedNextcloudAccess(db, nextcloudSync.issuer, nextcloudSync.companyIds, access.reconcileNextcloudViewer)));
+  }
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { companies, createDb, principalPermissionGrants } from "@paperclipai/db";
+import { companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -32,6 +32,7 @@ describeEmbeddedPostgres("insertMissingPrincipalGrants", () => {
 
   afterEach(async () => {
     await db.delete(principalPermissionGrants);
+    await db.delete(companyMemberships);
     await db.delete(companies);
   });
 
@@ -67,6 +68,10 @@ describeEmbeddedPostgres("insertMissingPrincipalGrants", () => {
   it("inserts only the grants that are missing", async () => {
     const company = await createCompany();
     const userId = `user-${randomUUID()}`;
+    await db.insert(companyMemberships).values({
+      companyId: company.id, principalType: "user", principalId: userId,
+      membershipRole: "owner", status: "active",
+    });
     const ownerGrants = grantsForHumanRole("owner");
     await insertMissingPrincipalGrants(db, {
       companyId: company.id,
@@ -100,6 +105,10 @@ describeEmbeddedPostgres("insertMissingPrincipalGrants", () => {
   it("does not wait on a transaction that is deleting grants that already exist", async () => {
     const company = await createCompany();
     const userId = `user-${randomUUID()}`;
+    await db.insert(companyMemberships).values({
+      companyId: company.id, principalType: "user", principalId: userId,
+      membershipRole: "owner", status: "active",
+    });
     await ensureHumanRoleDefaultGrants(db, {
       companyId: company.id,
       principalId: userId,

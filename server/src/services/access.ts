@@ -2,6 +2,11 @@ import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
+  authUsers,
+  activityLog,
+  authAccounts,
+  nextcloudManagedAccess,
+  nextcloudSyncGenerations,
   companyMemberships,
   companySecretBindings,
   companySecrets,
@@ -20,6 +25,11 @@ import { conflict } from "../errors.js";
 import { assertAssignableAgent } from "./agent-assignability.js";
 import { authorizationService, type AuthorizationActor, type AuthorizationResource } from "./authorization.js";
 import { ensureHumanRoleDefaultGrants } from "./principal-access-compatibility.js";
+import { lockPrincipalAccess } from "./principal-access-lock.js";
+import { grantsForHumanRole } from "./company-member-roles.js";
+import { fingerprintNextcloudAccess } from "./nextcloud-access-fingerprint.js";
+import { decideManagedAccess, type ManagedAccessRequest } from "./nextcloud-managed-access-policy.js";
+import { deleteNextcloudReceipt, readNextcloudReceipt, recordNextcloudReceipt, updateNextcloudReceiptRevision } from "./nextcloud-access-receipts.js";
 
 type MembershipRow = typeof companyMemberships.$inferSelect;
 type GrantInput = {
@@ -36,13 +46,159 @@ type MemberArchiveInput = {
 
 export function accessService(db: Db) {
   const authorization = authorizationService(db);
+  type AccessTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+  async function lockMemberAccess(tx: AccessTx, companyId: string, memberId: string) {
+    const member = await tx.select({ type: companyMemberships.principalType, id: companyMemberships.principalId })
+      .from(companyMemberships).where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
+      .then(rows => rows[0] ?? null);
+    if (member) await lockPrincipalAccess(tx, member.type, member.id);
+  }
+
+  // Internal only. The caller must independently verify the authoritative Nextcloud snapshot
+  // and authenticate a narrowly scoped machine identity before invoking this operation.
+  async function reconcileNextcloudViewer(
+    input: ManagedAccessRequest,
+    verifyEntitlement: () => Promise<boolean>,
+  ) {
+    if (typeof verifyEntitlement !== "function") throw conflict("Nextcloud entitlement verification required");
+    const generation = await db.insert(nextcloudSyncGenerations).values({
+      companyId: input.companyId, userId: input.userId, generation: 1n,
+    }).onConflictDoUpdate({ target: [nextcloudSyncGenerations.companyId, nextcloudSyncGenerations.userId],
+      set: { generation: sql`${nextcloudSyncGenerations.generation} + 1` } })
+      .returning({ value: nextcloudSyncGenerations.generation }).then(rows => rows[0]!.value);
+    const readFence = async (client: Pick<Db, "select">) => {
+      const member = await client.select().from(companyMemberships).where(and(
+        eq(companyMemberships.companyId, input.companyId), eq(companyMemberships.principalType, "user"),
+        eq(companyMemberships.principalId, input.userId),
+      )).then(rows => rows[0] ?? null);
+      const grants = await client.select().from(principalPermissionGrants).where(and(
+        eq(principalPermissionGrants.companyId, input.companyId), eq(principalPermissionGrants.principalType, "user"),
+        eq(principalPermissionGrants.principalId, input.userId),
+      ));
+      return JSON.stringify([member ? fingerprintNextcloudAccess(member, grants) : null,
+        grants.map(g => [g.id, g.permissionKey, g.updatedAt.toISOString()]).sort()]);
+    };
+    const fence = await readFence(db);
+    // Never hold database locks while waiting for the identity provider.
+    const verifiedAt = Date.now();
+    const desired = await verifyEntitlement();
+    return memberAccessTransaction(async (tx) => {
+      const userExists = await tx.select({ id: authUsers.id }).from(authUsers)
+        .where(eq(authUsers.id, input.userId)).for("share").then(rows => Boolean(rows[0]));
+      if (!userExists) throw conflict("Paperclip user no longer exists");
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"nextcloud-account:" + input.userId}, 0))`);
+      await lockPrincipalAccess(tx, "user", input.userId);
+      // The database trigger takes this same lock for every admin-role writer.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"nextcloud-admin:" + input.userId}, 0))`);
+      const currentGeneration = await tx.select({ value: nextcloudSyncGenerations.generation }).from(nextcloudSyncGenerations)
+        .where(and(eq(nextcloudSyncGenerations.companyId, input.companyId), eq(nextcloudSyncGenerations.userId, input.userId)))
+        .for("update").then(rows => rows[0]?.value);
+      if (currentGeneration !== generation) throw conflict("Superseded Nextcloud verification");
+      if (await readFence(tx) !== fence) throw conflict("Nextcloud access changed during verification");
+      const link = await tx.select({ id: authAccounts.id }).from(authAccounts).where(and(
+        eq(authAccounts.providerId, "nextcloud"), eq(authAccounts.issuer, input.issuer),
+        eq(authAccounts.accountId, input.subject), eq(authAccounts.userId, input.userId),
+      )).then(rows => rows[0] ?? null);
+      if (input.requireUnlinked && link) throw conflict("Nextcloud identity was relinked");
+      if (Date.now() - verifiedAt > 30_000 || Date.now() < verifiedAt) {
+        throw conflict("Nextcloud entitlement verification expired");
+      }
+      // An absent link can never grant access, even if Nextcloud still lists the user.
+      input = { ...input, desired: link ? desired : false };
+      const admin = await tx.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, input.userId), eq(instanceUserRoles.role, "instance_admin")))
+        .then(rows => Boolean(rows[0]));
+      const member = await tx.select().from(companyMemberships).where(and(
+        eq(companyMemberships.companyId, input.companyId), eq(companyMemberships.principalType, "user"),
+        eq(companyMemberships.principalId, input.userId),
+      )).for("update").then(rows => rows[0] ?? null);
+      const grants = await tx.select().from(principalPermissionGrants).where(and(
+        eq(principalPermissionGrants.companyId, input.companyId), eq(principalPermissionGrants.principalType, "user"),
+        eq(principalPermissionGrants.principalId, input.userId),
+      )).for("update");
+      const receipt = member ? await readNextcloudReceipt(tx, member.id) : null;
+      if (Date.now() - verifiedAt > 30_000 || Date.now() < verifiedAt) {
+        throw conflict("Nextcloud entitlement verification expired");
+      }
+      if (!link && (!receipt || receipt.issuer !== input.issuer || receipt.subject !== input.subject)) {
+        throw conflict("Missing managed identity receipt");
+      }
+      const defaults = grantsForHumanRole("viewer");
+      const matches = grants.length === defaults.length && grants.every(g => g.scope === null && defaults.some(d => d.permissionKey === g.permissionKey));
+      const state = member ? {
+        companyId: member.companyId, userId: member.principalId, membershipId: member.id,
+        role: member.membershipRole ?? "", status: member.status, instanceAdmin: admin,
+        revision: fingerprintNextcloudAccess(member, grants), grantsMatchViewerDefaults: matches,
+      } : null;
+      const decision = decideManagedAccess({ ...input, instanceAdmin: admin }, state, receipt);
+      if (decision === "conflict") throw conflict("Nextcloud access changed; manual review required");
+      if (decision === "preserve") return decision;
+      const now = new Date();
+      let memberId: string;
+      if (decision === "create_viewer") {
+        if (grants.length) throw conflict("Existing permissions require manual review");
+        const created = await tx.insert(companyMemberships).values({ companyId: input.companyId,
+          principalType: "user", principalId: input.userId, membershipRole: "viewer", status: "active" }).returning().then(rows => rows[0]!);
+        const createdGrants = await tx.insert(principalPermissionGrants).values(defaults.map(g => ({
+          companyId: input.companyId, principalType: "user", principalId: input.userId,
+          permissionKey: g.permissionKey, scope: g.scope, grantedByUserId: null,
+        }))).returning();
+        memberId = created.id;
+        await recordNextcloudReceipt(tx, { membershipId: memberId, issuer: input.issuer, subject: input.subject,
+          revision: fingerprintNextcloudAccess(created, createdGrants) });
+      } else if (decision === "restore_managed") {
+        if (!member) throw conflict("Missing managed membership");
+        memberId = member.id;
+        const restored = await tx.update(companyMemberships).set({ status: "active", updatedAt: now })
+          .where(eq(companyMemberships.id, memberId)).returning().then(rows => rows[0]!);
+        await updateNextcloudReceiptRevision(tx, memberId, fingerprintNextcloudAccess(restored, grants));
+      } else {
+        if (!member) throw conflict("Missing managed membership");
+        memberId = member.id;
+        await sweepMemberConnectionAccess(tx, input.companyId, input.userId, now);
+        const suspended = await tx.update(companyMemberships).set({ status: "suspended", updatedAt: now })
+          .where(eq(companyMemberships.id, memberId)).returning().then(rows => rows[0]!);
+        await updateNextcloudReceiptRevision(tx, memberId, fingerprintNextcloudAccess(suspended, grants));
+      }
+      await tx.insert(activityLog).values({ companyId: input.companyId, actorType: "system", actorId: "nextcloud-sync",
+        action: `nextcloud_access.${decision}`, entityType: "company_membership", entityId: memberId,
+        details: { userId: input.userId, role: "viewer" } });
+      return decision;
+    });
+  }
+
+  async function cleanupSuspendedNextcloudAccess(companyId: string, userId: string, issuer: string, actorUserId: string) {
+    return memberAccessTransaction(async tx => {
+      await lockPrincipalAccess(tx, "user", userId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"nextcloud-admin:" + userId}, 0))`);
+      const admin = await tx.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
+        .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
+        .then(rows => Boolean(rows[0]));
+      if (admin) throw conflict("Instance admin access requires manual review");
+      const member = await tx.select().from(companyMemberships).where(and(eq(companyMemberships.companyId, companyId),
+        eq(companyMemberships.principalType, "user"), eq(companyMemberships.principalId, userId)))
+        .for("update").then(rows => rows[0] ?? null);
+      if (!member || member.status !== "suspended" || member.membershipRole !== "viewer") throw conflict("Suspended managed viewer required");
+      const receipt = await readNextcloudReceipt(tx, member.id);
+      const grants = await tx.select().from(principalPermissionGrants).where(and(eq(principalPermissionGrants.companyId, companyId),
+        eq(principalPermissionGrants.principalType, "user"), eq(principalPermissionGrants.principalId, userId))).for("update");
+      if (!receipt || receipt.issuer !== issuer || receipt.revision !== fingerprintNextcloudAccess(member, grants)) throw conflict("Managed access changed");
+      await tx.delete(principalPermissionGrants).where(and(eq(principalPermissionGrants.companyId, companyId),
+        eq(principalPermissionGrants.principalType, "user"), eq(principalPermissionGrants.principalId, userId)));
+      await deleteNextcloudReceipt(tx, member.id);
+      await tx.delete(companyMemberships).where(eq(companyMemberships.id, member.id));
+      await tx.insert(activityLog).values({ companyId, actorType: "user", actorId: actorUserId,
+        action: "nextcloud_access.cleanup", entityType: "company_membership", entityId: member.id, details: { userId } });
+    });
+  }
 
   async function memberAccessTransaction<T>(operation: (tx: Parameters<Parameters<Db["transaction"]>[0]>[0]) => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try { return await db.transaction(operation); }
       catch (error) {
         const failure = error as { code?: string; cause?: { code?: string } };
-        if ((failure?.cause?.code ?? failure?.code) !== "55P03") throw error;
+      if (!["55P03", "40P01", "40001"].includes(failure?.cause?.code ?? failure?.code ?? "")) throw error;
         if (attempt >= 2) throw conflict("Member access changed during cleanup. Try again.", { retryable: true });
       }
     }
@@ -482,6 +638,7 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     return db.transaction(async (tx) => {
+      await lockMemberAccess(tx, companyId, memberId);
       const member = await tx.select().from(companyMemberships)
         .where(and(eq(companyMemberships.companyId, companyId), eq(companyMemberships.id, memberId)))
         .for("update").then(rows => rows[0] ?? null);
@@ -524,6 +681,7 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     return memberAccessTransaction(async (tx) => {
+      await lockMemberAccess(tx, companyId, memberId);
       await tx.execute(sql`
         select ${companyMemberships.id}
         from ${companyMemberships}
@@ -677,6 +835,7 @@ export function accessService(db: Db) {
 
   async function archiveMember(companyId: string, memberId: string, input: MemberArchiveInput = {}) {
     return memberAccessTransaction(async (tx) => {
+      await lockMemberAccess(tx, companyId, memberId);
       await tx.execute(sql`
         select ${companyMemberships.id}
         from ${companyMemberships}
@@ -771,13 +930,15 @@ export function accessService(db: Db) {
   }
 
   async function promoteInstanceAdmin(userId: string) {
-    const existing = await db
+    return memberAccessTransaction(async (tx) => {
+    await lockPrincipalAccess(tx, "user", userId);
+    const existing = await tx
       .select()
       .from(instanceUserRoles)
       .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
       .then((rows) => rows[0] ?? null);
     if (existing) return existing;
-    return db
+    return tx
       .insert(instanceUserRoles)
       .values({
         userId,
@@ -785,14 +946,18 @@ export function accessService(db: Db) {
       })
       .returning()
       .then((rows) => rows[0]);
+    });
   }
 
   async function demoteInstanceAdmin(userId: string) {
-    return db
+    return memberAccessTransaction(async (tx) => {
+    await lockPrincipalAccess(tx, "user", userId);
+    return tx
       .delete(instanceUserRoles)
       .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")))
       .returning()
       .then((rows) => rows[0] ?? null);
+    });
   }
 
   async function listUserCompanyAccess(userId: string) {
@@ -811,6 +976,7 @@ export function accessService(db: Db) {
     const target = new Set(companyIds);
 
     await memberAccessTransaction(async (tx) => {
+      await lockPrincipalAccess(tx, "user", userId);
       // Serialize every company-access removal/reactivation with personal OAuth
       // completion, which locks the same membership row before writing secrets.
       const existing = await tx
@@ -909,10 +1075,27 @@ export function accessService(db: Db) {
     membershipRole: string | null = "member",
     status: "pending" | "active" | "suspended" = "active",
   ) {
-    const existing = await getMembership(companyId, principalType, principalId);
+    return memberAccessTransaction(async (tx) => {
+      await lockPrincipalAccess(tx, principalType, principalId);
+      return ensureMembershipInTransaction(tx, companyId, principalType, principalId, membershipRole, status);
+    });
+  }
+
+  async function ensureMembershipInTransaction(
+    tx: AccessTx,
+    companyId: string,
+    principalType: PrincipalType,
+    principalId: string,
+    membershipRole: string | null,
+    status: "pending" | "active" | "suspended",
+  ) {
+    const existing = await tx.select().from(companyMemberships).where(and(
+      eq(companyMemberships.companyId, companyId), eq(companyMemberships.principalType, principalType),
+      eq(companyMemberships.principalId, principalId),
+    )).for("update").then(rows => rows[0] ?? null);
     if (existing) {
       if (existing.status !== status || existing.membershipRole !== membershipRole) {
-        const updated = await db
+        const updated = await tx
           .update(companyMemberships)
           .set({ status, membershipRole, updatedAt: new Date() })
           .where(eq(companyMemberships.id, existing.id))
@@ -923,7 +1106,7 @@ export function accessService(db: Db) {
       return existing;
     }
 
-    return db
+    return tx
       .insert(companyMemberships)
       .values({
         companyId,
@@ -944,6 +1127,27 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
   ) {
     await db.transaction(async (tx) => {
+      await lockPrincipalAccess(tx, principalType, principalId);
+      await replacePrincipalGrants(tx, companyId, principalType, principalId, grants, grantedByUserId);
+    });
+  }
+
+  async function setMembershipAndGrants(
+    companyId: string, principalType: PrincipalType, principalId: string, membershipRole: string | null,
+    grants: GrantInput[], grantedByUserId: string | null,
+  ) {
+    return memberAccessTransaction(async tx => {
+      await lockPrincipalAccess(tx, principalType, principalId);
+      const member = await ensureMembershipInTransaction(tx, companyId, principalType, principalId, membershipRole, "active");
+      await replacePrincipalGrants(tx, companyId, principalType, principalId, grants, grantedByUserId);
+      return member;
+    });
+  }
+
+  async function replacePrincipalGrants(
+    tx: AccessTx, companyId: string, principalType: PrincipalType, principalId: string,
+    grants: GrantInput[], grantedByUserId: string | null,
+  ) {
       await tx
         .delete(principalPermissionGrants)
         .where(
@@ -966,7 +1170,6 @@ export function accessService(db: Db) {
           updatedAt: new Date(),
         })),
       );
-    });
   }
 
   async function copyActiveUserMemberships(sourceCompanyId: string, targetCompanyId: string) {
@@ -1030,8 +1233,10 @@ export function accessService(db: Db) {
     grantedByUserId: string | null,
     scope: Record<string, unknown> | null = null,
   ) {
+    return memberAccessTransaction(async (tx) => {
+    await lockPrincipalAccess(tx, principalType, principalId);
     if (!enabled) {
-      await db
+      await tx
         .delete(principalPermissionGrants)
         .where(
           and(
@@ -1044,9 +1249,9 @@ export function accessService(db: Db) {
       return;
     }
 
-    await ensureMembership(companyId, principalType, principalId, "member", "active");
+    await ensureMembershipInTransaction(tx, companyId, principalType, principalId, "member", "active");
 
-    const existing = await db
+    const existing = await tx
       .select()
       .from(principalPermissionGrants)
       .where(
@@ -1060,7 +1265,7 @@ export function accessService(db: Db) {
       .then((rows) => rows[0] ?? null);
 
     if (existing) {
-      await db
+      await tx
         .update(principalPermissionGrants)
         .set({
           scope,
@@ -1071,7 +1276,7 @@ export function accessService(db: Db) {
       return;
     }
 
-    await db.insert(principalPermissionGrants).values({
+    await tx.insert(principalPermissionGrants).values({
       companyId,
       principalType,
       principalId,
@@ -1080,6 +1285,7 @@ export function accessService(db: Db) {
       grantedByUserId,
       createdAt: new Date(),
       updatedAt: new Date(),
+    });
     });
   }
 
@@ -1092,6 +1298,7 @@ export function accessService(db: Db) {
     },
   ) {
     return memberAccessTransaction(async (tx) => {
+      await lockMemberAccess(tx, companyId, memberId);
       await tx.execute(sql`
         select ${companyMemberships.id}
         from ${companyMemberships}
@@ -1160,6 +1367,8 @@ export function accessService(db: Db) {
   }
 
   return {
+    reconcileNextcloudViewer,
+    cleanupSuspendedNextcloudAccess,
     isInstanceAdmin,
     decide,
     projectDiscoveryCandidateIds: authorization.projectDiscoveryCandidateIds,
@@ -1180,6 +1389,7 @@ export function accessService(db: Db) {
     listUserCompanyAccess,
     setUserCompanyAccess,
     setPrincipalGrants,
+    setMembershipAndGrants,
     listPrincipalGrants,
     setPrincipalPermission,
     updateMember,

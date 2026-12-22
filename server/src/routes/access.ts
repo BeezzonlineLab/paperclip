@@ -60,6 +60,11 @@ import {
 } from "../errors.js";
 import { getHiddenSettings } from "../services/settings-visibility.js";
 import { runtimeCanonicalOrigin } from "../services/cloud-runtime-identity.js";
+import { nextcloudPreviewConfig, nextcloudSyncConfig } from "./nextcloud-sync.js";
+import { previewLinkedNextcloudAccess } from "../services/nextcloud-access-inventory.js";
+import { readNextcloudAccounts } from "../services/nextcloud-linked-accounts.js";
+import { readPreviewMemberships } from "../services/nextcloud-preview-memberships.js";
+import { readManagedNextcloudIdentities, readNextcloudInstanceAdmins } from "../services/nextcloud-managed-inventory.js";
 
 /**
  * Floor: when the hosting operator hides the Instance Access surface
@@ -3110,21 +3115,15 @@ export function accessRoutes(
     const membershipRole = resolveHumanInviteRole(
       input.invite.defaultsPayload as Record<string, unknown> | null,
     );
-    await access.ensureMembership(
-      input.companyId,
-      "user",
-      input.joinRequest.requestingUserId,
-      membershipRole,
-      "active",
-    );
     const grants = humanJoinGrantsFromDefaults(
       input.invite.defaultsPayload as Record<string, unknown> | null,
       membershipRole,
     );
-    await access.setPrincipalGrants(
+    await access.setMembershipAndGrants(
       input.companyId,
       "user",
       input.joinRequest.requestingUserId,
+      membershipRole,
       grants,
       input.invite.invitedByUserId ?? null,
     );
@@ -4201,21 +4200,15 @@ export function accessRoutes(
         const membershipRole = resolveHumanInviteRole(
           invite.defaultsPayload as Record<string, unknown> | null,
         );
-        await access.ensureMembership(
-          companyId,
-          "user",
-          existing.requestingUserId,
-          membershipRole,
-          "active"
-        );
         const grants = humanJoinGrantsFromDefaults(
           invite.defaultsPayload as Record<string, unknown> | null,
           membershipRole
         );
-        await access.setPrincipalGrants(
+        await access.setMembershipAndGrants(
           companyId,
           "user",
           existing.requestingUserId,
+          membershipRole,
           grants,
           req.actor.userId ?? null
         );
@@ -4259,21 +4252,15 @@ export function accessRoutes(
           metadata: null
         });
         createdAgentId = created.id;
-        await access.ensureMembership(
-          companyId,
-          "agent",
-          created.id,
-          "member",
-          "active"
-        );
         const grants = agentJoinGrantsFromDefaults(
           invite.defaultsPayload as Record<string, unknown> | null,
           created.id,
         );
-        await access.setPrincipalGrants(
+        await access.setMembershipAndGrants(
           companyId,
           "agent",
           created.id,
+          "member",
           grants,
           req.actor.userId ?? null
         );
@@ -4709,6 +4696,37 @@ export function accessRoutes(
       res.json(removed);
     }
   );
+
+  router.post("/admin/nextcloud/access-preview", async (req, res) => {
+    await assertInstanceAdmin(req);
+    assertAccessAdminVisible();
+    const config = nextcloudPreviewConfig();
+    if (!config?.reader || !config.groups) throw conflict("Nextcloud sync configuration unavailable");
+    const accounts = await readNextcloudAccounts(db, config.issuer);
+    const bindings = accounts.map(account => ({ uid: account.accountId, subject: account.accountId }));
+    const actions = await previewLinkedNextcloudAccess(config.reader, {
+      issuer: config.issuer, bindings,
+      mapping: config.companyIds.map(companyId => ({ companyId, groupId: config.groups![companyId]! })),
+    }, {
+      accounts: async () => accounts,
+      managed: (issuer, ids) => readManagedNextcloudIdentities(db, issuer, ids),
+      instanceAdmins: ids => readNextcloudInstanceAdmins(db, ids),
+      memberships: (companies, users) => readPreviewMemberships(db, companies, users, config.issuer),
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ actions });
+  });
+
+  router.post("/admin/companies/:companyId/nextcloud/cleanup/:userId", async (req, res) => {
+    await assertInstanceAdmin(req);
+    assertAccessAdminVisible();
+    const config = nextcloudSyncConfig();
+    const companyId = req.params.companyId as string;
+    if (!config || !config.companyIds.includes(companyId)) throw conflict("Nextcloud company is outside the sync scope");
+    await access.cleanupSuspendedNextcloudAccess(companyId, req.params.userId as string, config.issuer,
+      req.actor.userId ?? "local-board");
+    res.status(204).end();
+  });
 
   router.get("/admin/users/:userId/company-access", async (req, res) => {
     await assertInstanceAdmin(req);
