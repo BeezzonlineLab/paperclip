@@ -95,7 +95,7 @@ describe("Nextcloud identity policy", () => {
   const profile = { sub: "stable-id", email: "user@example.test", groups: ["paperclip-access"] };
   it("uses the subject without trusting email verification", () => {
     expect(nextcloudProfile("stable-id", profile)).toMatchObject({
-      id: "stable-id", emailVerified: false,
+      id: "stable-id", sub: "stable-id", emailVerified: false,
     });
   });
   it("rejects a different subject or missing group", () => {

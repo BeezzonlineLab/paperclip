@@ -9,7 +9,7 @@ export function nextcloudProfile(
       typeof profile.email !== "string" || !profile.email ||
       !Array.isArray(profile.groups) || !profile.groups.includes("paperclip-access")) return null;
   return {
-    id: subject, email: profile.email, emailVerified: false,
+    id: subject, sub: subject, email: profile.email, emailVerified: false,
     name: typeof profile.name === "string" ? profile.name : subject,
   };
 }
