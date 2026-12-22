@@ -287,7 +287,9 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     // Registered only for a managed workspace instance: the plugin is what makes
     // `Open workspace` password-independent, and a control-plane instance that
     // was never handed a workspace key must not expose the exchange at all.
-    ...(nextcloud ? { account: { accountLinking: { disableImplicitLinking: true } } } : {}),
+    ...(nextcloud ? {
+      account: { accountLinking: { disableImplicitLinking: true, trustedProviders: ["nextcloud"] } },
+    } : {}),
     plugins: [
             ...(nextcloud ? [nextcloud] : []),
             ...(handoff ? [
