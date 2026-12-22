@@ -33,7 +33,7 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
       providerId: "nextcloud",
       clientId,
       clientSecret,
-      issuer,
+      accountIssuer: issuer,
       discoveryUrl: discovery,
       pkce: true,
       scopes: ["openid", "profile", "email", "groups"],
