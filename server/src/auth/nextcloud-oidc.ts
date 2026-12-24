@@ -93,7 +93,8 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
         return { nonce };
       },
       scopes: ["openid", "profile", "email", "groups"],
-      disableSignUp: true,
+      // The verified profile must contain paperclip-access before account creation.
+      disableSignUp: false,
       getUserInfo: async (tokens) => {
         if (!tokens.idToken) return null;
         try {
