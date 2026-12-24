@@ -157,12 +157,14 @@ export const authApi = {
     if (!res.ok) return false;
     return (await res.json()).enabled === true;
   },
-  startNextcloud: async (link = false) => {
+  startNextcloud: async (link = false, returnTo = link ? window.location.pathname : "/") => {
     const result = await authPost(link ? "/link-social" : "/sign-in/social", {
       provider: "nextcloud",
-      callbackURL: link ? window.location.pathname : "/",
+      callbackURL: returnTo,
     });
-    if (typeof result?.url !== "string") throw new Error("Missing authorization URL");
+    if (!result || typeof result !== "object" || !("url" in result) || typeof result.url !== "string") {
+      throw new Error("Missing authorization URL");
+    }
     window.location.assign(result.url);
   },
   getSession: async (): Promise<AuthSession | null> => {

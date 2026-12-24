@@ -5,6 +5,17 @@ import { nextcloudOidcConfig, nextcloudProfile } from "../auth/nextcloud-oidc.js
 const withNonce = async <T>(run: (nonce: string) => Promise<T>) => run("test-nonce");
 
 describe("Nextcloud OIDC configuration", () => {
+  it("allows provider account creation only through the Nextcloud profile gate", () => {
+    const plugin = nextcloudOidcConfig({
+      PAPERCLIP_NEXTCLOUD_SSO_ENABLED: "true",
+      PAPERCLIP_NEXTCLOUD_OIDC_ISSUER: "https://example.test",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_ID: "client",
+      PAPERCLIP_NEXTCLOUD_OIDC_CLIENT_SECRET: "secret",
+    })!;
+    expect(plugin.options.config[0]).toMatchObject({ providerId: "nextcloud", disableSignUp: false, pkce: true });
+    expect(nextcloudProfile("user", { sub: "user", email: "user@example.test", groups: [] })).toBeNull();
+  });
+
   it("is disabled by default", () => {
     expect(nextcloudOidcConfig({})).toBeNull();
   });

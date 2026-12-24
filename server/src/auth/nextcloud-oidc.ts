@@ -37,7 +37,9 @@ export function nextcloudOidcConfig(env: NodeJS.ProcessEnv = process.env): Retur
       discoveryUrl: discovery,
       pkce: true,
       scopes: ["openid", "profile", "email", "groups"],
-      disableSignUp: true,
+      // Only a verified Nextcloud identity in paperclip-access reaches account creation.
+      // Organization membership is still granted separately.
+      disableSignUp: false,
       getUserInfo: async (tokens) => {
         if (!tokens.idToken) return null;
         try {

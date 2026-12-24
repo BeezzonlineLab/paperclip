@@ -235,6 +235,10 @@ export function InviteLandingPage() {
     queryFn: () => authApi.getSession(),
     retry: false,
   });
+  const { data: nextcloudEnabled } = useQuery({
+    queryKey: ["auth", "nextcloud-enabled"],
+    queryFn: authApi.nextcloudEnabled,
+  });
   const inviteQuery = useQuery({
     queryKey: queryKeys.access.invite(token),
     queryFn: () => accessApi.getInvite(token),
@@ -665,6 +669,14 @@ export function InviteLandingPage() {
               </div>
             ) : requiresHumanAccount ? (
               <div className="space-y-5">
+                {nextcloudEnabled && (
+                  <Button variant="outline" onClick={() => {
+                    void authApi.startNextcloud(false, window.location.pathname)
+                      .catch((err) => setError(String(err)));
+                  }}>
+                    Continue with Nextcloud
+                  </Button>
+                )}
                 <div>
                   <h2 className="text-lg font-semibold">
                     {authMode === "sign_up" ? "Create your account" : "Sign in to continue"}
