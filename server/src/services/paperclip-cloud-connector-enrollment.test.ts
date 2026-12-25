@@ -14,6 +14,49 @@ import { paperclipCloudConnectorConfigFromEnv } from "./paperclip-cloud-connecto
 import { reconcilePaperclipCloudConnectorEnrollmentStatus } from "./paperclip-cloud-connector-status.js";
 
 describe("Paperclip Cloud self-host enrollment", () => {
+  it("preserves the existing identity and origins when enrolling a new address", async () => {
+    const env = {
+      PAPERCLIP_CLOUD_CONNECTOR_BASE_URL: "https://my.example.test",
+      PAPERCLIP_CLOUD_CONNECTOR_ENVIRONMENT: "development",
+    };
+    const oldOrigin = "http://127.0.0.1:3102";
+    const newOrigin = "https://paperclip.example.test";
+    const request = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/v1/connector/enrollments")) return Response.json({
+        enrollmentId: "enroll-test",
+        verificationUrl: "https://my.example.test/connections/enroll?id=enroll-test",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      return Response.json({
+        id: loadPaperclipCloudConnectorIdentity()!.instanceId,
+        environment: "development",
+        origins: url.endsWith("/v1/connector/enrollment-claims") && !loadPaperclipCloudConnectorIdentity()!.pending?.origin.includes("paperclip.example.test")
+          ? [oldOrigin] : [oldOrigin, newOrigin],
+      });
+    });
+    await startPaperclipCloudConnectorEnrollment({ origin: oldOrigin, env, request: request as typeof fetch });
+    await completePaperclipCloudConnectorEnrollment({
+      enrollmentId: "enroll-test", approvalCode: "approval",
+      state: loadPaperclipCloudConnectorIdentity()!.pending!.returnState, env, request: request as typeof fetch,
+    });
+    const original = loadPaperclipCloudConnectorIdentity()!;
+    const statusRequest = vi.fn(async () => Response.json({ status: "active", active: true }));
+    const unverified = await reconcilePaperclipCloudConnectorEnrollmentStatus(env, statusRequest as typeof fetch, newOrigin);
+    expect(unverified).toMatchObject({ configured: false, status: "unverified" });
+    const pending = await startPaperclipCloudConnectorEnrollment({ origin: newOrigin, env, request: request as typeof fetch });
+    expect(pending.status).toBe("pending");
+    const current = loadPaperclipCloudConnectorIdentity()!;
+    expect(current).toMatchObject({
+      instanceId: original.instanceId, signPrivateKey: original.signPrivateKey,
+      sealPrivateKey: original.sealPrivateKey, origins: [oldOrigin],
+    });
+    const active = await completePaperclipCloudConnectorEnrollment({
+      enrollmentId: "enroll-test", approvalCode: "approval",
+      state: current.pending!.returnState, env, request: request as typeof fetch,
+    });
+    expect(active.origins).toEqual([oldOrigin, newOrigin]);
+  });
   let root = "";
   let previousHome: string | undefined;
   let previousInstance: string | undefined;

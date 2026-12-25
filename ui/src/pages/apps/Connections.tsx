@@ -317,9 +317,7 @@ export function Connections() {
           unavailable={connectorEnrollmentQuery.isError}
           busy={startConnectorEnrollment.isPending}
           onEnable={() => {
-            const verificationUrl = connectorEnrollmentQuery.data?.verificationUrl;
-            if (verificationUrl) window.location.assign(verificationUrl);
-            else startConnectorEnrollment.mutate();
+            startConnectorEnrollment.mutate();
           }}
         />
       ) : null}
@@ -610,15 +608,16 @@ function CloudConnectorEnrollmentBanner({
       <Cloud className="h-5 w-5 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-sm font-semibold text-foreground">
-          {status?.status === "pending" ? "Finish Paperclip Cloud enrollment" : "Enable Paperclip-managed sign-in"}
+          {status?.status === "pending" ? "Finish Paperclip Cloud enrollment"
+            : status?.status === "unverified" ? "Verify Paperclip Cloud address" : "Enable Paperclip-managed sign-in"}
         </div>
         <div className="text-xs text-muted-foreground">
-          Confirm this server’s exact address before Cloud can return encrypted Google credentials to it.
+          Confirm this server’s exact address before Cloud can return credentials to it.
         </div>
       </div>
       <Button variant="outline" size="sm" disabled={busy} onClick={onEnable}>
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-        {status?.status === "pending" ? "Continue enrollment" : "Enable"}
+        {status?.status === "pending" ? "Continue enrollment" : status?.status === "unverified" ? "Verify address" : "Enable"}
       </Button>
     </div>
   );
