@@ -1024,7 +1024,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   router.get("/tools/oauth/cloud-connector/enrollment", async (req, res) => {
     assertBoard(req);
-    const origin = configuredPublicBaseUrl() ?? trustedBrowserBaseUrl(req) ?? requestLoopbackBaseUrl(req, false);
+    const origin = configuredPublicBaseUrl() ?? trustedBrowserBaseUrl(req) ?? requestLoopbackBaseUrl(req, true);
     res.json(await reconcilePaperclipCloudConnectorEnrollmentStatus(process.env, fetch, origin ? new URL(origin).origin : undefined));
   });
 

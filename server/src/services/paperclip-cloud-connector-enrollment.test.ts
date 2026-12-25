@@ -47,6 +47,7 @@ describe("Paperclip Cloud self-host enrollment", () => {
     const pending = await startPaperclipCloudConnectorEnrollment({ origin: newOrigin, env, request: request as typeof fetch });
     expect(pending.status).toBe("pending");
     const current = loadPaperclipCloudConnectorIdentity()!;
+    expect(paperclipCloudConnectorEnrollmentStatus(env).verificationUrl).toContain("enroll-test");
     expect(current).toMatchObject({
       instanceId: original.instanceId, signPrivateKey: original.signPrivateKey,
       sealPrivateKey: original.sealPrivateKey, origins: [oldOrigin],

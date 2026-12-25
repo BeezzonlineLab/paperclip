@@ -123,7 +123,7 @@ export function paperclipCloudConnectorEnrollmentStatus(
     instanceId: identity.instanceId,
     environment,
     origins: [...identity.origins],
-    ...(identity.pending ? {
+    ...(identity.pending && Date.parse(identity.pending.expiresAt) > Date.now() ? {
       verificationUrl: `${brokerBaseUrl}/connections/enroll?id=${encodeURIComponent(identity.pending.enrollmentId)}`,
       expiresAt: identity.pending.expiresAt,
     } : {}),
