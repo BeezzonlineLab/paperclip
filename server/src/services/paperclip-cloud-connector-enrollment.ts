@@ -123,7 +123,7 @@ export function paperclipCloudConnectorEnrollmentStatus(
     instanceId: identity.instanceId,
     environment,
     origins: [...identity.origins],
-    ...(identity.pending ? {
+    ...(identity.pending && Date.parse(identity.pending.expiresAt) > Date.now() ? {
       verificationUrl: `${brokerBaseUrl}/connections/enroll?id=${encodeURIComponent(identity.pending.enrollmentId)}`,
       expiresAt: identity.pending.expiresAt,
     } : {}),
@@ -182,6 +182,19 @@ async function startPaperclipCloudConnectorEnrollmentUnlocked(input: {
     }
     return paperclipCloudConnectorEnrollmentStatus(env);
   }
+  if (identity.status === "active" && identity.origins.includes(origin) && !identity.pending) {
+    return paperclipCloudConnectorEnrollmentStatus(env);
+  }
+  if (identity.status === "active" && identity.pending && Date.parse(identity.pending.expiresAt) > Date.now()) {
+    if (identity.pending.origin !== origin || identity.pending.companyId !== input.companyId
+      || (input.initiatedBy && identity.pending.initiatedBy !== input.initiatedBy)) {
+      throw new Error("Paperclip Cloud enrollment is already pending for another origin or administrator");
+    }
+    return { ...paperclipCloudConnectorEnrollmentStatus(env),
+      status: "pending", configured: false,
+      verificationUrl: `${identity.brokerBaseUrl}/connections/enroll?id=${encodeURIComponent(identity.pending.enrollmentId)}`,
+      expiresAt: identity.pending.expiresAt };
+  }
   const returnState = randomBytes(32).toString("base64url");
   const returnUri = `${origin}/api/tools/oauth/cloud-connector/enrollment-callback`;
   const response = await request(`${identity.brokerBaseUrl}/v1/connector/enrollments`, {
@@ -214,7 +227,7 @@ async function startPaperclipCloudConnectorEnrollmentUnlocked(input: {
   }
   identity = {
     ...identity,
-    status: "pending",
+    status: identity.status === "active" ? "active" : "pending",
     pending: {
       enrollmentId: body.enrollmentId,
       returnState,
@@ -228,6 +241,8 @@ async function startPaperclipCloudConnectorEnrollmentUnlocked(input: {
   saveIdentity(identity);
   return {
     ...paperclipCloudConnectorEnrollmentStatus(env),
+    status: "pending",
+    configured: false,
     verificationUrl: verificationUrl.toString(),
     expiresAt: body.expiresAt,
   };
@@ -253,7 +268,7 @@ async function completePaperclipCloudConnectorEnrollmentUnlocked(input: {
   const identity = loadPaperclipCloudConnectorIdentity();
   const pending = identity?.pending;
   if (hasManagedConnectorIdentityOverride(input.env ?? process.env)
-    || !identity || !pending || identity.status !== "pending"
+    || !identity || !pending || (identity.status !== "pending" && identity.status !== "active")
     || pending.enrollmentId !== input.enrollmentId || pending.returnState !== input.state
     || Date.parse(pending.expiresAt) <= Date.now()
     || !identityMatchesTarget(identity, connectorTarget(input.env ?? process.env, identity))) {
@@ -281,14 +296,16 @@ async function completePaperclipCloudConnectorEnrollmentUnlocked(input: {
   }).catch(() => null);
   if (!response?.ok) throw new Error("Paperclip Cloud enrollment could not be completed");
   const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+  const origins = Array.isArray(body?.origins) ? body.origins : [];
   if (!body || body.id !== identity.instanceId || body.environment !== identity.environment
-    || !Array.isArray(body.origins) || !body.origins.includes(pending.origin)) {
+    || !origins.includes(pending.origin)
+    || (identity.status === "active" && !identity.origins.every((origin) => origins.includes(origin)))) {
     throw new Error("Paperclip Cloud returned an invalid enrollment binding");
   }
   saveIdentity({
     ...identity,
     status: "active",
-    origins: body.origins.filter((value): value is string => typeof value === "string"),
+    origins: origins.filter((value): value is string => typeof value === "string"),
     pending: undefined,
     enrolledAt: new Date().toISOString(),
   });
