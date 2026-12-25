@@ -5,6 +5,10 @@ summary: Deployment modes at a glance
 
 Paperclip supports three deployment configurations, from zero-friction local to internet-facing production.
 
+For the Beezzonline Trinidad delivery process, see the
+[Gitea CI runbook](trinidad-gitea.md). It distinguishes image publication from
+GitOps deployment.
+
 ## Deployment Modes
 
 | Mode | Auth | Best For |
