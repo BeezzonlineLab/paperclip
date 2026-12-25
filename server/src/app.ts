@@ -1,4 +1,5 @@
 import express, { Router, type Request as ExpressRequest } from "express";
+import { nextcloudNonceMiddleware } from "./auth/nextcloud-oidc.js";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -200,6 +201,7 @@ export async function createApp(
   );
   app.use("/api/auth", authRoutes(db));
   if (opts.betterAuthHandler) {
+    app.use(nextcloudNonceMiddleware());
     app.all("/api/auth/{*authPath}", opts.betterAuthHandler);
   }
   app.use(llmRoutes(db));

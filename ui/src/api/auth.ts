@@ -89,6 +89,19 @@ async function authPatch<T>(path: string, body: Record<string, unknown>, parse: 
 }
 
 export const authApi = {
+  nextcloudEnabled: async (): Promise<boolean> => {
+    const res = await fetch("/api/auth/nextcloud-status", { credentials: "include" });
+    if (!res.ok) return false;
+    return (await res.json()).enabled === true;
+  },
+  startNextcloud: async (link = false, returnTo = link ? window.location.pathname : "/") => {
+    const result = await authPost(link ? "/oauth2/link" : "/sign-in/oauth2", {
+      providerId: "nextcloud",
+      callbackURL: returnTo,
+    });
+    if (typeof result?.url !== "string") throw new Error("Missing authorization URL");
+    window.location.assign(result.url);
+  },
   getSession: async (): Promise<AuthSession | null> => {
     const res = await fetch("/api/auth/get-session", {
       credentials: "include",

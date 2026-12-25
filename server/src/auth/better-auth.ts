@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { nextcloudOidcConfig } from "./nextcloud-oidc.js";
 
 export type BetterAuthSessionUser = {
   id: string;
@@ -140,6 +141,7 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     publicUrl,
   });
 
+  const nextcloud = nextcloudOidcConfig();
   const authConfig = {
     baseURL: baseUrl,
     secret,
@@ -158,6 +160,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
       requireEmailVerification: false,
       disableSignUp: config.authDisableSignUp,
     },
+    ...(nextcloud ? { account: { accountLinking: { disableImplicitLinking: true } } } : {}),
+    ...(nextcloud ? { plugins: [nextcloud] } : {}),
     advanced: buildBetterAuthAdvancedOptions({ disableSecureCookies }),
   };
 
@@ -171,6 +175,10 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
 export function createBetterAuthHandler(auth: BetterAuthHandlerTarget): RequestHandler {
   const handler = toNodeHandler(auth);
   return (req, res, next) => {
+    if (req.method === "GET" && req.path === "/api/auth/nextcloud-status") {
+      res.json({ enabled: process.env.PAPERCLIP_NEXTCLOUD_SSO_ENABLED === "true" });
+      return;
+    }
     void Promise.resolve(handler(req, res)).catch(next);
   };
 }
