@@ -55,7 +55,8 @@ COPY server/src/services/copilot-connection-probe.ts server/src/services/
 
 # CI owns repository lock updates. Resolve manifest changes in the image's
 # private build tree, then install from that exact generated lock.
-RUN pnpm install --resolution-only --ignore-scripts --no-frozen-lockfile && pnpm install --frozen-lockfile
+RUN NODE_OPTIONS="--max-old-space-size=2560" npm_config_network_concurrency=8 npm_config_child_concurrency=2 \
+    sh -c 'pnpm install --resolution-only --ignore-scripts --no-frozen-lockfile && pnpm install --frozen-lockfile'
 
 FROM base AS rust-toolchain
 WORKDIR /app
