@@ -60,6 +60,8 @@ RUN NODE_OPTIONS="--max-old-space-size=2560" npm_config_network_concurrency=8 np
 
 FROM base AS rust-toolchain
 WORKDIR /app
+# Finish the dependency install before starting Rust builds on constrained builders.
+COPY --from=deps /app/package.json /tmp/paperclip-deps-ready.json
 # Debian's packaged rust lags the ecosystem (trixie ships 1.85) and the
 # runner's dependency tree now requires a newer rustc. Install rustup from a
 # version-pinned, checksum-verified installer and let the runner's own
